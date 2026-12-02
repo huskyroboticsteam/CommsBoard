@@ -27,7 +27,7 @@ typedef struct {
 } can_stats_t;
 
 /* Configure and start the controller. Returns 0 on success. */
-int can_drv_init(uint32_t bitrate, int loopback);
+int can_drv_init(uint32_t bitrate, int loopback, int listen_only);   /* listen_only: never drives the bus */
 
 int can_drv_rx_pop(log_rec_t *rec);        /* 1 = got a record (rx, tx or err) from the RX ring */
 uint32_t can_drv_rx_dropped(void);         /* running count of lost records; cheap to call */
