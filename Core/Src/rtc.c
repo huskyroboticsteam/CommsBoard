@@ -38,7 +38,7 @@ void MX_RTC_Init(void)
   RTC_DateTypeDef sDate = {0};
 
   /* USER CODE BEGIN RTC_Init 1 */
-
+  if (timebase_rtc_clock_select() != 0) Error_Handler();   /* LSE, or LSI if the crystal is dead */
   /* USER CODE END RTC_Init 1 */
 
   /** Initialize RTC Only
@@ -58,6 +58,7 @@ void MX_RTC_Init(void)
   }
 
   /* USER CODE BEGIN Check_RTC_BKUP */
+  if (timebase_rtc_clock_finish() != 0) Error_Handler();   /* prescalers for the clock actually used */
   if (timebase_rtc_is_valid()) return;   /* keep the time across resets */
   /* USER CODE END Check_RTC_BKUP */
 
@@ -101,7 +102,7 @@ void HAL_RTC_MspInit(RTC_HandleTypeDef* rtcHandle)
   /** Initializes the peripherals clocks
   */
     PeriphClkInit.PeriphClockSelection = RCC_PERIPHCLK_RTC;
-    PeriphClkInit.RTCClockSelection = RCC_RTCCLKSOURCE_LSE;
+    PeriphClkInit.RTCClockSelection = RCC_RTCCLKSOURCE_LSI;
     if (HAL_RCCEx_PeriphCLKConfig(&PeriphClkInit) != HAL_OK)
     {
       Error_Handler();
