@@ -22,7 +22,9 @@ static volatile uint8_t bus_state;        /* LOGREC_ST_*, updated only by the in
 static volatile uint8_t busoff_pending;
 static volatile uint32_t busoff_tick;
 
-int can_drv_init(uint32_t bitrate, int loopback)
+static uint8_t listening;                 /* bus monitoring mode: never transmit */
+
+int can_drv_init(uint32_t bitrate, int loopback, int listen_only)
 {
   FDCAN_HandleTypeDef *h = &BOARD_CAN_HANDLE;
   uint32_t clk = HAL_RCCEx_GetPeriphCLKFreq(RCC_PERIPHCLK_FDCAN);
@@ -34,7 +36,10 @@ int can_drv_init(uint32_t bitrate, int loopback)
 
   /* CubeMX already initialised the peripheral; redo it with the bit rate from config.h. */
   h->Init.FrameFormat = FDCAN_FRAME_CLASSIC;
-  h->Init.Mode = loopback ? FDCAN_MODE_INTERNAL_LOOPBACK : FDCAN_MODE_NORMAL;
+  /* Bus monitoring: receive everything, but send no ACK, no error frames and no frames */
+  listening = !loopback && listen_only;
+  h->Init.Mode = loopback ? FDCAN_MODE_INTERNAL_LOOPBACK
+               : listening ? FDCAN_MODE_BUS_MONITORING : FDCAN_MODE_NORMAL;
   h->Init.AutoRetransmission = ENABLE;
   h->Init.NominalPrescaler = clk / (TQ_PER_BIT * bitrate);
   h->Init.NominalSyncJumpWidth = 2;
@@ -69,6 +74,7 @@ uint32_t can_drv_rx_dropped(void)
 
 int can_drv_tx_free(void)
 {
+  if (listening) return 0;                /* bus monitoring cannot transmit: frames wait in the queue */
   return (int)HAL_FDCAN_GetTxFifoFreeLevel(&BOARD_CAN_HANDLE);
 }
 
@@ -78,7 +84,7 @@ int can_drv_tx(const log_rec_t *frame)
   FDCAN_TxHeaderTypeDef hdr = {0};
   uint8_t marker = tx_marker;
 
-  if (HAL_FDCAN_GetTxFifoFreeLevel(h) == 0) return 0;
+  if (listening || HAL_FDCAN_GetTxFifoFreeLevel(h) == 0) return 0;
   tx_inflight[marker] = *frame;           /* before the frame is queued: its TX event may come at once */
   hdr.Identifier = frame->id;
   hdr.IdType = FDCAN_STANDARD_ID;
