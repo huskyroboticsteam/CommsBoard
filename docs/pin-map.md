@@ -19,7 +19,7 @@ In code, the pin map lives in `App/board/board.h` and the labels CubeMX generate
 | USB D- / D+ | USB FS | PA11 / PA12. Initialised, not used (chapter 8). | PA11 / PA12 to USB-C |
 | LED heartbeat / CAN / SD / fault | GPIO output | PC0 / PC1 / PC2 / PC3 (external LEDs) | PC0 to PC3 |
 | Debug | SWD | PA13 / PA14 (on-board ST-LINK) | PA13 / PA14 header |
-| RTC crystal | LSE, 32.768 kHz | PC14 / PC15 | 32.768 kHz crystal |
+| RTC crystal | LSE, 32.768 kHz, started by `timebase_rtc_clock_select()` (not CubeMX) | PC14 / PC15 | 32.768 kHz crystal |
 | Main crystal | HSE | PF0 / PF1, 24 MHz | Frequency to be decided with hardware |
 | Do not use | | PB8 (BOOT0). LD2 on PA5 flickers with SPI traffic. | PB8 |
 
@@ -28,12 +28,12 @@ In code, the pin map lives in `App/board/board.h` and the labels CubeMX generate
 | Clock | Value |
 |---|---|
 | System clock | 170 MHz from the PLL (HSE 24 MHz, PLLM /6, PLLN x85, PLLR /2) |
-| FDCAN | 170 MHz. 1 Mbps = prescaler 10, 17 time quanta per bit, sample point 88%. |
+| FDCAN | 170 MHz. 1 Mbps = prescaler 10, 17 time quanta per bit, sample point 88%. The rover bus rate is not confirmed yet, so the real board runs in bus monitoring (listen only, `CAN_LISTEN_ONLY`). |
 | SPI1 (APB2) | 85 MHz. /256 = 332 kHz for card start-up, /4 = 21.25 MHz for data. |
 | TIM2 | 1 MHz (prescaler 169), 32-bit, free-running: the microsecond clock |
 | Watchdog (IWDG) | About 2 s (LSI / 32, reload 1999) |
 | USB | 48 MHz from HSI48 with CRS |
-| RTC | LSE |
+| RTC | LSE (32.768 kHz crystal). If it does not start within 5 s the RTC runs from LSI (~32 kHz, a few % off) and the board keeps logging. CubeMX shows LSI: the clock is chosen at run time. |
 
 Moving to the real board means changing the HSE frequency and PLLM in CubeMX to match
 its crystal.
