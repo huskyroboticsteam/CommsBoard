@@ -30,7 +30,7 @@ void can_task_init(void)
 {
   ringbuf_init(&log_ring, log_store, LOG_RING_RECORDS);
   ringbuf_init(&tx_queue, tx_store, CAN_TX_QUEUE_LEN + 1);
-  if (can_drv_init(CAN_BITRATE_BPS, CAN_LOOPBACK) != 0) app_fatal();
+  if (can_drv_init(CAN_BITRATE_BPS, CAN_LOOPBACK, CAN_LISTEN_ONLY) != 0) app_fatal();
 }
 
 int can_send(uint16_t id, uint8_t dlc, const uint8_t *data, int rtr)
