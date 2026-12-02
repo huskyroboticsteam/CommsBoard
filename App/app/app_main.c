@@ -12,6 +12,15 @@ void app_main(void)
   dbg_init();
   dbg_puts("\r\nComms Board firmware (" BOARD_NAME "), reset: ");
   dbg_puts(board_reset_cause());
+  dbg_puts(timebase_rtc_on_lse() ? "\r\nRTC clock: 32.768 kHz crystal"
+                                 : "\r\nRTC clock: LSI (the 32.768 kHz crystal did not start; time drifts a few %)");
+#if CAN_LOOPBACK
+  dbg_puts("\r\nCAN: internal loopback");
+#elif CAN_LISTEN_ONLY
+  dbg_puts("\r\nCAN: listen only (bus monitoring), bit rate not confirmed");
+#else
+  dbg_puts("\r\nCAN: normal mode");
+#endif
   dbg_puts("\r\n");
   can_task_init();
   logger_init();
