@@ -3,6 +3,7 @@
 #include "board.h"
 #include "tim.h"
 #include "rtc.h"
+#include "config.h"
 
 #define RTC_VALID_MAGIC   0x32F2u
 #define BKP_REG_VALID     RTC_BKP_DR0
@@ -46,6 +47,57 @@ uint64_t timebase_now_us(void)
    * interrupt, or interrupts are masked): count that wrap ourselves. */
   if (wrapped && lo < 0x80000000u) hi++;
   return ((uint64_t)hi << 32) | lo;
+}
+
+/* ---- RTC clock ---- */
+static uint8_t rtc_lse;
+
+/* CubeMX no longer starts the LSE in SystemClock_Config(): there a crystal that would not
+ * start made HAL_RCC_OscConfig() fail and Error_Handler() reset the board every 5 s, before
+ * the debug UART was up, so a part needed only for timestamps stopped all logging.
+ * Here it gets the same 5 s once, and on failure the RTC runs from LSI instead. */
+int timebase_rtc_clock_select(void)
+{
+  RCC_PeriphCLKInitTypeDef clk = {0};
+
+  HAL_PWR_EnableBkUpAccess();
+  if (__HAL_RCC_GET_RTC_SOURCE() == RCC_RTCCLKSOURCE_LSE && __HAL_RCC_GET_FLAG(RCC_FLAG_LSERDY)) {
+    rtc_lse = 1;                          /* still running from before the reset: touch nothing */
+  } else {
+    __HAL_RCC_LSEDRIVE_CONFIG(RCC_LSEDRIVE_LOW);
+    __HAL_RCC_LSE_CONFIG(RCC_LSE_ON);
+    uint32_t t0 = HAL_GetTick();
+    while (!__HAL_RCC_GET_FLAG(RCC_FLAG_LSERDY) && HAL_GetTick() - t0 < RTC_LSE_START_MS) {}
+    rtc_lse = __HAL_RCC_GET_FLAG(RCC_FLAG_LSERDY) ? 1 : 0;
+    if (!rtc_lse) __HAL_RCC_LSE_CONFIG(RCC_LSE_OFF);   /* else the clock switch below waits for it again */
+  }
+  /* A different source than last boot resets the backup domain: the time and the boot ID
+   * register are lost (the boot ID then comes from the card). LSI is already on for the IWDG. */
+  clk.PeriphClockSelection = RCC_PERIPHCLK_RTC;
+  clk.RTCClockSelection = rtc_lse ? RCC_RTCCLKSOURCE_LSE : RCC_RTCCLKSOURCE_LSI;
+  if (HAL_RCCEx_PeriphCLKConfig(&clk) != HAL_OK) return -1;
+  __HAL_RCC_RTC_ENABLE();
+  __HAL_RCC_RTCAPB_CLK_ENABLE();
+  /* HAL_RTC_Init() calls the generated HAL_RTC_MspInit() only in state RESET. That MSP
+   * selects the clock CubeMX was told about, which would undo the choice above. */
+  hrtc.State = HAL_RTC_STATE_READY;
+  return 0;
+}
+
+/* 1 Hz calendar: clock / (AsynchPrediv + 1) / (SynchPrediv + 1). */
+int timebase_rtc_clock_finish(void)
+{
+  uint32_t synch = rtc_lse ? 255u : 249u;  /* 32768 or 32000 Hz / 128 */
+
+  if (hrtc.Init.AsynchPrediv == 127u && hrtc.Init.SynchPrediv == synch) return 0;
+  hrtc.Init.AsynchPrediv = 127u;
+  hrtc.Init.SynchPrediv = synch;
+  return HAL_RTC_Init(&hrtc) == HAL_OK ? 0 : -1;
+}
+
+int timebase_rtc_on_lse(void)
+{
+  return rtc_lse;
 }
 
 int timebase_rtc_is_valid(void)
