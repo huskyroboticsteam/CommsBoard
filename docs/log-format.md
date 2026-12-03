@@ -84,9 +84,21 @@ Every other line starts with the same four keys:
 | `sys` | A logger or system event | `ev`: see below |
 | `tset` | The RTC is set | `old`, `new`: Unix seconds |
 
-`sys` events: `start` (logging began on a new part), `recover` (logging resumed after a
-card fault), `busoff_restart` (the CAN controller was restarted after bus-off). Reserved
-for later: `card_in`, `card_out`, `powerfail`, `fault`.
+`sys` events:
+
+| `ev` | Meaning |
+|---|---|
+| `start` | Logging began on a new part |
+| `recover` | Logging resumed after a card fault, a card being pulled, or a power failure |
+| `card_out` | The card was found missing (stamped when that was noticed). Written at the start of the next part, after `recover`. |
+| `card_in` | A card was found again (stamped when it was mounted). Follows `card_out`, or `start` when there was no card at power-up. |
+| `powerfail` | The input rail dropped below the trip point. The last line of the part: the logger wrote what it had staged, closed the file and stopped touching the card. Records still in RAM were lost with the power. |
+| `busoff_restart` | The CAN controller was restarted after bus-off |
+
+Reserved for later: `fault`.
+
+`tset` lines come from the debug console's `time` command (or `tools/settime.py`). The
+`rtc` of `time` lines jumps at that point; `old` is 0 if the RTC was not set before.
 
 ## Things a reader should know
 
@@ -96,5 +108,5 @@ for later: `card_in`, `card_out`, `powerfail`, `fault`.
 - All frames collected by one receive interrupt share one timestamp.
 - On a bus where nobody acknowledges this board's frames, the controller keeps retrying
   and every failed try writes an `err` line. Expect many of them.
-- After a card fault, the lines that were waiting in RAM are lost. The next part starts
-  with a `recover` line, and `n` shows the gap.
+- After a card fault or a pulled card, the lines that were staged in RAM are lost. The
+  next part starts with a `recover` line, and `n` shows the gap.

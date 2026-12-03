@@ -1,6 +1,7 @@
 /* storage.c - log files on the card through FatFs. See storage.h. */
 #include "storage.h"
 #include "app_fatfs.h"    /* USERFatFs, USERFile, USERPath from CubeMX */
+#include "sd_spi.h"
 #include <string.h>
 
 #define LOG_DIR "LOG"
@@ -53,7 +54,10 @@ int storage_mount(uint32_t *free_mb, uint32_t *max_boot_id)
   /* ST's glue only ever initialises the card once; clear its flag so that a card that
    * failed, or was swapped, gets a fresh start-up. */
   disk.is_initialized[0] = 0;
-  if (f_mount(&USERFatFs, USERPath, 1) != FR_OK) return -1;
+  if (f_mount(&USERFatFs, USERPath, 1) != FR_OK) {
+    /* The mount starts the card, so SD_Init() has just run: did anything answer? */
+    return (SD_LastInitResult() == SD_NO_CARD) ? STORAGE_NO_CARD : -1;
+  }
   if (f_getfree(USERPath, &free_clusters, &fs) != FR_OK) return -1;
   *free_mb = (uint32_t)(((uint64_t)free_clusters * fs->csize) / 2048);   /* 512-byte sectors */
 
@@ -103,4 +107,10 @@ void storage_close(void)
 {
   if (file_open) f_close(&USERFile);
   file_open = 0;
+}
+
+void storage_abandon(void)
+{
+  file_open = 0;
+  f_mount(NULL, USERPath, 0);   /* unregisters the volume; touches no sectors */
 }

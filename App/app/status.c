@@ -25,7 +25,7 @@ void wdg_checkin(void)
   checked_in = 1;
 }
 
-static const char *const STATE_NAME[] = { "INIT", "OPEN", "LOGGING", "FAULT", "CARD_FULL" };
+static const char *const STATE_NAME[] = { "INIT", "OPEN", "LOGGING", "FAULT", "CARD_FULL", "NO_CARD", "SHUTDOWN" };
 static const char *const CAN_STATE[] = { "ok", "warn", "passive", "busoff" };
 
 /* One line every STATS_PRINT_MS. Rates are averages since the previous line.
@@ -34,7 +34,7 @@ static void print_stats(void)
 {
   static uint32_t last_rx, last_tx, last_writes;
   static uint64_t last_bytes, last_sum_us;
-  static char line[400];      /* worst case is about 365 characters: 21 numbers of up to 10 digits */
+  static char line[480];      /* worst case is about 420 characters: 24 numbers of up to 10 digits */
   can_stats_t can;
   can_task_stats_t ct;
   logger_stats_t lg;
@@ -70,6 +70,8 @@ static void print_stats(void)
   p = fmt_str(p, " rec ");        p = fmt_u32(p, can.rec);
   p = fmt_str(p, " | gap ");      p = fmt_u32(p, app_can_gap_max_us());  /* longest wait between CAN job runs since the last line */
   p = fmt_str(p, "us | stack free "); p = fmt_u32(p, board_stack_free()); /* bytes of stack never used so far */
+  p = fmt_str(p, " | card out ");  p = fmt_u32(p, lg.card_removals);
+  p = fmt_str(p, " pf ");          p = fmt_u32(p, lg.powerfails);
   p = fmt_str(p, "\r\n");
   dbg_write(line, (size_t)(p - line));
 
@@ -80,22 +82,61 @@ static void print_stats(void)
   last_bytes = lg.bytes;
 }
 
+/* One line whenever the logger changes state, so card and power events show up at once
+ * instead of in the next stats line. */
+static void print_state_change(const logger_stats_t *lg)
+{
+  static logger_state_t last = LOGGER_INIT;
+  char line[96], *p = line;
+
+  if (lg->state == last) return;
+  p = fmt_str(p, "[");          p = fmt_u32(p, (uint32_t)(timebase_now_us() / 1000000u));
+  p = fmt_str(p, "s] logger "); p = fmt_str(p, STATE_NAME[last]);
+  p = fmt_str(p, " -> ");       p = fmt_str(p, STATE_NAME[lg->state]);
+  if (lg->state == LOGGER_SHUTDOWN) {
+    p = fmt_str(p, " (power fail; flush and close took ");
+    p = fmt_u32(p, lg->shutdown_us);
+    p = fmt_str(p, " us)");
+  }
+  p = fmt_str(p, "\r\n");
+  dbg_write(line, (size_t)(p - line));
+  last = lg->state;
+}
+
 void status_poll(void)
 {
   static uint32_t last_ms, ticks;
   logger_stats_t lg;
+  int half_second;
+
+  console_poll();                   /* typed commands: answered right away, not once per tick */
 
   if (timebase_ms() - last_ms < TICK_MS) return;
   last_ms += TICK_MS;
   if (timebase_ms() - last_ms >= TICK_MS) last_ms = timebase_ms();    /* fell behind: do not burst */
   ticks++;
+  half_second = (ticks % (500 / TICK_MS) == 0);
 
-  if (ticks % (500 / TICK_MS) == 0) led_toggle(LED_HB);         /* 1 Hz blink = firmware alive */
-
-  /* Fault LED: solid while nothing is being logged. (Chapter 6 adds the blink codes.) */
   logger_get_stats(&lg);
-  led_set(LED_FAULT, lg.state == LOGGER_FAULT || lg.state == LOGGER_CARD_FULL);
+  print_state_change(&lg);
 
+  /* LEDs. Heartbeat: 1 Hz blink = firmware alive. Fault: solid while logging has stopped
+   * on a card problem, blinking with no card. Power failing: everything off, to save the
+   * energy left in the hold-up capacitors. */
+  if (lg.state == LOGGER_SHUTDOWN) {
+    led_set(LED_HB, 0);
+    led_set(LED_CAN, 0);
+    led_set(LED_FAULT, 0);
+  } else {
+    if (half_second) led_toggle(LED_HB);
+    if (lg.state == LOGGER_NO_CARD) {
+      if (half_second) led_toggle(LED_FAULT);
+    } else {
+      led_set(LED_FAULT, lg.state == LOGGER_FAULT || lg.state == LOGGER_CARD_FULL);
+    }
+  }
+
+  board_stack_scan_step();          /* a slice of the stack-use scan per tick (see board.h) */
   if (ticks % (STATS_PRINT_MS / TICK_MS) == 0) print_stats();
 
   if (checked_in) {

@@ -41,13 +41,49 @@
 #define BOARD_IRQ_PRIO_US_TIMER   9
 #define BOARD_IRQ_PRIO_DBG_UART   10
 
+/* Card detect: the socket's switch on PB0, with the pull-up on (CubeMX does not set this
+ * pin up; board_init() does). The Nucleo has no socket switch wired by default, so there a
+ * missing card is noticed by it not answering instead. Build with -DBOARD_HAS_CARD_DETECT=1
+ * to use PB0 (A3) on the Nucleo too: tie A3 to GND for "card in". */
+#ifndef BOARD_HAS_CARD_DETECT
+#if defined(BOARD_NUCLEO)
+#define BOARD_HAS_CARD_DETECT 0
+#else
+#define BOARD_HAS_CARD_DETECT 1
+#endif
+#endif
+#define BOARD_SD_CD_PORT          GPIOB
+#define BOARD_SD_CD_PIN           GPIO_PIN_0
+#define BOARD_SD_CD_PRESENT_LEVEL GPIO_PIN_RESET   /* the switch shorts to GND with a card in */
+
 /* LEDs */
 typedef enum { LED_HB = 0, LED_CAN, LED_SD, LED_FAULT, LED_COUNT } led_t;
 void led_set(led_t led, int on);
 void led_toggle(led_t led);
 
-void board_init(void);                   /* priorities, debug freeze, reset cause */
+void board_init(void);                   /* priorities, debug freeze, reset cause, card-detect pin */
+
+/* Stack use. board_stack_scan_step() looks at a few hundred bytes per call (status_poll
+ * calls it every 100 ms), so measuring never holds up the main loop; board_stack_free()
+ * returns the result of the last finished pass (0 until the first pass, ~11 s). */
+void board_stack_scan_step(void);
 uint32_t board_stack_free(void);         /* bytes of the main stack that have never been used */
+
+/* Card detect: 1 = the socket says a card is in (raw, not debounced). Always 1 without a
+ * card-detect pin. */
+int board_card_present(void);
+
+/* Power-fail (COMP1). board_powerfail_init() starts the comparator when PF_ENABLED. Its
+ * interrupt only sets a flag: whoever owns the card acts on it.
+ *  board_power_good()       - 1 = the input rail is above the trip point right now
+ *  board_powerfail_pending()- 1 = it dropped below the trip point since the last clear
+ *  board_powerfail_clear()  - forget a trip (call once power is back)
+ *  board_powerfail_simulate() - behave as if the comparator tripped (bench testing) */
+void board_powerfail_init(void);
+int board_power_good(void);
+int board_powerfail_pending(void);
+void board_powerfail_clear(void);
+void board_powerfail_simulate(void);
 
 /* Short critical sections: mask all interrupts, then put the mask back as it was. */
 static inline uint32_t board_irq_lock(void)

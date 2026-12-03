@@ -322,7 +322,21 @@ static int xmit_datablock(const uint8_t *buf, uint8_t token)
   return 1;
 }
 
+static SD_Result last_init = SD_NO_CARD;
+static SD_Result init_card(void);
+
+SD_Result SD_LastInitResult(void)
+{
+  return last_init;
+}
+
 SD_Result SD_Init(void)
+{
+  last_init = init_card();
+  return last_init;
+}
+
+static SD_Result init_card(void)
 {
   uint8_t ty = 0, ocr[4];
   uint32_t start;

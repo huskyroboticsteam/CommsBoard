@@ -44,6 +44,11 @@ void can_task_poll(void);
  * 1 = queued, 0 = queue full. */
 int can_send(uint16_t id, uint8_t dlc, const uint8_t *data, int rtr);
 
+/* Put a record of the main loop's own (e.g. "tset") into the log ring, after any frames
+ * already waiting. MAIN LOOP ONLY, never from an interrupt: the log ring has one writer,
+ * and that is main-loop code (can_task_poll and this). 1 = queued, 0 = ring full (counted). */
+int can_task_log(const log_rec_t *rec);
+
 typedef struct {
   uint32_t log_dropped;     /* records lost because the log ring was full */
   uint32_t tx_queue_full;   /* can_send() calls refused: the queue was full */
@@ -58,6 +63,8 @@ typedef enum {
   LOGGER_LOGGING,
   LOGGER_FAULT,             /* card failed; retried every SD_FAULT_RETRY_MS */
   LOGGER_CARD_FULL,         /* no room for a new part (or out of part numbers); logging has stopped */
+  LOGGER_NO_CARD,           /* no card in the socket; waiting for one */
+  LOGGER_SHUTDOWN,          /* power failing: last data flushed, file closed, card left alone */
 } logger_state_t;
 
 typedef struct {
@@ -69,6 +76,9 @@ typedef struct {
   uint64_t bytes;           /* bytes written to the card this boot */
   uint32_t faults;          /* times the logger entered FAULT */
   uint32_t stale_dropped;   /* records thrown away unwritten because they waited too long (no card) */
+  uint32_t card_removals;   /* times the card was found missing after it had been in */
+  uint32_t powerfails;      /* times the logger shut down for a power failure */
+  uint32_t shutdown_us;     /* how long the last power-fail flush and close took (the hold-up time needed) */
 } logger_stats_t;
 
 void logger_init(void);
@@ -78,5 +88,11 @@ void logger_get_stats(logger_stats_t *out);
 /* ---- Status and watchdog (status.c) ---- */
 void status_poll(void);
 void wdg_checkin(void);     /* "still making progress": a finished loop pass, or the card answering */
+
+/* ---- Debug console (console.c) ----
+ * Line commands typed on the debug UART: "help", "time", "time YYYY-MM-DD HH:MM:SS",
+ * "time <unix seconds>", "pf". Runs from status_poll(), so also during card waits: it
+ * must never reach FatFs (see app_yield). */
+void console_poll(void);
 
 #endif /* APP_MAIN_H */

@@ -12,7 +12,9 @@
 #include <stdint.h>
 
 /* Mount the card. Reports free space and the highest boot ID among the files in /LOG.
- * Returns 0 on success. */
+ * Returns 0 on success, STORAGE_NO_CARD if nothing answered at all (no card in the
+ * socket), or -1 for any other failure. */
+#define STORAGE_NO_CARD (-2)
 int storage_mount(uint32_t *free_mb, uint32_t *max_boot_id);
 
 /* Create /LOG/B<boot>_<part>.jsonl, preallocate it, write the 512-byte header block
@@ -23,5 +25,9 @@ int storage_open_part(uint32_t boot_id, uint32_t part, uint32_t prealloc_mb, con
 int storage_write(const void *blocks, uint32_t len);
 
 void storage_close(void);
+
+/* The card has gone (pulled out): forget the open file and the mount without writing
+ * anything, since every write would only time out. */
+void storage_abandon(void);
 
 #endif /* STORAGE_H */

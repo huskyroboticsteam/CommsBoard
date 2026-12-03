@@ -17,9 +17,21 @@
   *     |          |           |
   *     |          +--> CARD_FULL (no room for a new part)
   *     +-- fails 3 times --> FAULT --(every 10 s)--> INIT
+  *     +-- nothing answers (no card-detect pin) --> NO_CARD --(every 1 s)--> INIT
   *
-  * Chapter 6 adds NO_CARD (card detect), RECOVER (power-cycle a hung card) and
-  * SHUTDOWN (power-fail).
+  *   any state --(card-detect pin: card out)--> NO_CARD --(card in, debounced)--> INIT
+  *   any state --(power-fail)--> SHUTDOWN --(power good for PF_RECOVER_MS)--> INIT
+  *
+  * Card removal: with a card-detect pin, the debounced pin decides. Without one (the
+  * Nucleo), a card that does not answer at all at start-up is "no card", not a fault.
+  * The open file is abandoned without writing (the card is gone); what was staged is
+  * lost. The next part starts with "recover", then "card_out" and "card_in" lines.
+  *
+  * Power-fail: the comparator interrupt only sets a flag. The logger notices it between
+  * steps, never in the middle of a FatFs call, formats what fits into the staging buffer,
+  * adds a "powerfail" line, writes it, closes the file and then leaves the card alone.
+  * Records still in the ring after that are lost with the power. The time this takes is
+  * kept in stats.shutdown_us: the hold-up time the hardware has to give us.
   */
 #include "app_main.h"
 #include "board.h"
@@ -56,10 +68,42 @@ static uint64_t part_bytes;     /* written to the current part, header included 
 static uint32_t last_flush_ms;
 static uint32_t boot_rtc;       /* RTC time when this boot started logging */
 static int boot_rtc_ok;
-static int recovering;          /* the next part opens after a card fault */
+static int recovering;          /* the next part opens after a fault, a card change or a power-fail */
 static int init_tries;          /* failed card start-ups in a row */
-static uint32_t wait_start_ms;  /* when the current retry delay or fault began */
+static uint32_t wait_start_ms;  /* when the current retry delay, fault or wait for a card began */
 static uint32_t stale_pending;  /* stale records thrown away and not yet reported in the log */
+
+/* Card presence */
+static int card_mounted;        /* a card has been mounted since we last lost one */
+static int from_no_card;        /* the next successful mount is a card coming back */
+static int cd_stable = 1;       /* debounced card-detect pin: 1 = card in (always 1 without a pin) */
+#if BOARD_HAS_CARD_DETECT
+static int cd_raw;
+static uint32_t cd_change_ms;
+#endif
+static int card_out_pending, card_in_pending;   /* events not yet written, with their times */
+static uint64_t card_out_us, card_in_us;
+
+/* Power-fail */
+static int pf_good_seen;        /* SHUTDOWN: power has been good since pf_good_ms */
+static uint32_t pf_good_ms;
+
+/* Debounce the card-detect pin. Cheap (one pin read), so it also runs from the SD wait
+ * hook, which lets a card pulled mid-write be noticed during that write. */
+static void cd_update(void)
+{
+#if BOARD_HAS_CARD_DETECT
+  int raw = board_card_present();
+  uint32_t now = timebase_ms();
+
+  if (raw != cd_raw) {
+    cd_raw = raw;
+    cd_change_ms = now;
+  } else if (raw != cd_stable && now - cd_change_ms >= SD_INSERT_DEBOUNCE_MS) {
+    cd_stable = raw;
+  }
+#endif
+}
 
 /* The SD driver calls this whenever the card answers: we are alive. */
 static void sd_progress(void)
@@ -81,6 +125,35 @@ static void enter_fault(void)
   stats.faults++;
   recovering = 1;
   wait_start_ms = timebase_ms();
+}
+
+/* No card in the socket. Anything open is abandoned: the card is gone, so writing to
+ * it (even closing the file) would only time out. */
+static void enter_no_card(void)
+{
+  storage_abandon();
+  stages[0].len = stages[1].len = 0;
+  writing = 0;
+  if (card_mounted) {           /* we had a card: that is a removal, worth a line in the log */
+    card_mounted = 0;
+    stats.card_removals++;
+    if (!card_out_pending) {
+      card_out_pending = 1;
+      card_out_us = timebase_now_us();
+    }
+    recovering = 1;
+  }
+  from_no_card = 1;
+  stats.state = LOGGER_NO_CARD;
+  wait_start_ms = timebase_ms();
+}
+
+/* A card operation failed. If the socket says the card is out, it was pulled: that is
+ * not a card fault. */
+static void op_failed(void)
+{
+  if (!board_card_present()) enter_no_card();
+  else enter_fault();
 }
 
 /* Turn waiting records into JSON lines in the fill buffer. Stops when the ring is empty
@@ -110,6 +183,7 @@ static int format_records(void)
 static void sd_wait(void)
 {
   app_yield();                      /* CAN routing and status must not wait for the card */
+  cd_update();
   if (writing) format_records();    /* fill the second buffer while the first is written */
 }
 
@@ -138,30 +212,41 @@ static int flush(int use_wait)
   return 0;
 }
 
-/* Add one of the logger's own lines. Only used right after a part is opened, when the
- * fill buffer is empty, so it always fits. */
+/* Add one of the logger's own lines. 0 = added, -1 = the fill buffer is full. */
 static int put_line(const char *line, size_t len)
 {
   return jsonl_stage_add(fill, line, len) ? 0 : -1;
 }
 
-/* A record the logger writes itself (not from the ring), stamped "now". */
-static int put_own(log_rec_t *rec)
+/* A record the logger writes itself (not from the ring), stamped t_us. The line is only
+ * counted once it is in the buffer, so a caller may flush and try again. */
+static int put_own_at(log_rec_t *rec, uint64_t t_us)
 {
   char line[JSONL_MAX_LINE];
-  uint64_t now = timebase_now_us();
 
-  rec->t_us = (uint32_t)now;
+  rec->t_us = (uint32_t)t_us;
+  if (put_line(line, jsonl_format(line, stats.boot_id, seq, t_us, rec)) != 0) return -1;
+  seq++;
   stats.lines++;
-  return put_line(line, jsonl_format(line, stats.boot_id, seq++, now, rec));
+  return 0;
 }
 
-static int put_sys(uint8_t event)
+static int put_own(log_rec_t *rec)
+{
+  return put_own_at(rec, timebase_now_us());
+}
+
+static int put_sys_at(uint8_t event, uint64_t t_us)
 {
   log_rec_t rec;
 
   logrec_sys(&rec, 0, event);
-  return put_own(&rec);
+  return put_own_at(&rec, t_us);
+}
+
+static int put_sys(uint8_t event)
+{
+  return put_sys_at(event, timebase_now_us());
 }
 
 /* Throw away records too old to timestamp (see STALE_AGE_US). Only runs while the
@@ -183,14 +268,29 @@ static void drop_stale(void)
 static void do_init(void)
 {
   uint32_t free_mb, card_max, id;
+  int res;
 
   if (init_tries && timebase_ms() - wait_start_ms < RETRY_DELAY_MS) return;   /* between tries */
-  if (storage_mount(&free_mb, &card_max) != 0) {
+  res = storage_mount(&free_mb, &card_max);
+#if !BOARD_HAS_CARD_DETECT
+  if (res == STORAGE_NO_CARD) {         /* nothing answered: no card, not a broken one */
+    init_tries = 0;
+    enter_no_card();
+    return;
+  }
+#endif
+  if (res != 0) {
     wait_start_ms = timebase_ms();
-    if (++init_tries >= SD_MAX_RECOVERIES) { init_tries = 0; enter_fault(); }
+    if (++init_tries >= SD_MAX_RECOVERIES) { init_tries = 0; op_failed(); }
     return;
   }
   init_tries = 0;
+  card_mounted = 1;
+  if (from_no_card) {           /* a card arrived after we had none */
+    from_no_card = 0;
+    card_in_pending = 1;
+    card_in_us = timebase_now_us();
+  }
 
   if (stats.boot_id == 0) {
     /* Once per boot: 1 + the larger of the backup register and the highest ID on the
@@ -220,7 +320,8 @@ static void do_open(void)
   jsonl_stage_pad(fill);
   stats.part++;                             /* used up even if the open fails: a retry never reuses a name */
   if (storage_open_part(stats.boot_id, stats.part, LOG_PREALLOC_MB, fill->buf) != 0) {
-    enter_fault();
+    fill->len = 0;
+    op_failed();
     return;
   }
   stats.bytes += fill->len;
@@ -228,8 +329,17 @@ static void do_open(void)
   fill->len = 0;
   last_flush_ms = timebase_ms();
   stats.state = LOGGER_LOGGING;
+  /* The buffer is empty, so these few lines always fit. */
   if (put_sys(recovering ? LOGREC_EV_RECOVER : LOGREC_EV_START) != 0) { enter_fault(); return; }
   recovering = 0;
+  if (card_out_pending) {
+    if (put_sys_at(LOGREC_EV_CARD_OUT, card_out_us) != 0) { enter_fault(); return; }
+    card_out_pending = 0;
+  }
+  if (card_in_pending) {
+    if (put_sys_at(LOGREC_EV_CARD_IN, card_in_us) != 0) { enter_fault(); return; }
+    card_in_pending = 0;
+  }
   if (stale_pending) {          /* say how many records were thrown away while we were down */
     log_rec_t rec;
 
@@ -239,6 +349,52 @@ static void do_open(void)
   }
 }
 
+/* Power is failing. Save what can be saved quickly, then leave the card alone. */
+static void enter_shutdown(void)
+{
+  uint32_t t0 = timebase_now_lo();
+  int ok = 1;
+
+  if (stats.state == LOGGER_LOGGING) {
+    format_records();                       /* the last buffer: whatever fits in it */
+    if (put_sys(LOGREC_EV_POWERFAIL) != 0) {  /* full: write it, then the line goes in the other */
+      ok = flush(0) == 0 && put_sys(LOGREC_EV_POWERFAIL) == 0;
+    }
+    ok = ok && flush(0) == 0;
+  }
+  if (ok) storage_close();                  /* updates the directory entry, then FatFs is idle */
+  else storage_abandon();                   /* the card is not taking writes: do not wait on it */
+  stages[0].len = stages[1].len = 0;
+  writing = 0;
+  stats.shutdown_us = timebase_now_lo() - t0;
+  stats.powerfails++;
+  stats.state = LOGGER_SHUTDOWN;
+  recovering = 1;
+  pf_good_seen = 0;
+  led_set(LED_SD, 0);
+}
+
+/* SHUTDOWN: wait until power has been good for PF_RECOVER_MS (a dip that came back),
+ * then start the card again and carry on in a new part. */
+static void do_shutdown(void)
+{
+  uint32_t now = timebase_ms();
+
+  if (!board_power_good()) {
+    pf_good_seen = 0;
+    return;
+  }
+  if (!pf_good_seen) {
+    pf_good_seen = 1;
+    pf_good_ms = now;
+    return;
+  }
+  if (now - pf_good_ms < PF_RECOVER_MS) return;
+  board_powerfail_clear();                  /* a new trip after this sends us back here */
+  init_tries = 0;
+  stats.state = LOGGER_INIT;
+}
+
 /* LOGGING: drain the ring into JSON lines; write full buffers, and at least once a second. */
 static void do_logging(void)
 {
@@ -246,20 +402,21 @@ static void do_logging(void)
   int full;
 
   for (;;) {
+    if (board_powerfail_pending() || !cd_stable) return;   /* logger_poll() deals with it */
     full = format_records();
 
     /* This part is nearly full: finish it and start the next one. Nothing is formatted
      * during this last write, so both buffers are empty when the next part opens. */
     if (part_bytes + fill->len + 2 * JSON_STAGING_BYTES > part_size) {
-      if (flush(0) != 0) { enter_fault(); return; }
+      if (flush(0) != 0) { op_failed(); return; }
       storage_close();
       stats.state = LOGGER_OPEN;
       return;
     }
     if (!full) break;
-    if (flush(1) != 0) { enter_fault(); return; }     /* the wait hook fills the other buffer meanwhile */
+    if (flush(1) != 0) { op_failed(); return; }       /* the wait hook fills the other buffer meanwhile */
   }
-  if (timebase_ms() - last_flush_ms >= LOG_FLUSH_INTERVAL_MS && flush(1) != 0) enter_fault();
+  if (timebase_ms() - last_flush_ms >= LOG_FLUSH_INTERVAL_MS && flush(1) != 0) op_failed();
 }
 
 void logger_init(void)
@@ -269,11 +426,22 @@ void logger_init(void)
   SD_SetHooks(&hooks);
   jsonl_stage_init(&stages[0], stage_buf[0], sizeof stage_buf[0]);
   jsonl_stage_init(&stages[1], stage_buf[1], sizeof stage_buf[1]);
+#if BOARD_HAS_CARD_DETECT
+  cd_stable = cd_raw = board_card_present();    /* at start-up the pin is taken as it is */
+  cd_change_ms = timebase_ms();
+#endif
   stats.state = LOGGER_INIT;
 }
 
 void logger_poll(void)
 {
+  cd_update();
+
+  /* Power-fail and card removal win over whatever the logger was doing. Both are only
+   * acted on here, between steps, never inside a FatFs call. */
+  if (stats.state != LOGGER_SHUTDOWN && board_powerfail_pending()) enter_shutdown();
+  else if (!cd_stable && stats.state != LOGGER_NO_CARD && stats.state != LOGGER_SHUTDOWN) enter_no_card();
+
   if (stats.state != LOGGER_LOGGING) drop_stale();
 
   switch (stats.state) {
@@ -292,5 +460,15 @@ void logger_poll(void)
     break;
   case LOGGER_CARD_FULL:
     break;                      /* stays here: old files are never deleted automatically */
+  case LOGGER_NO_CARD:
+#if BOARD_HAS_CARD_DETECT
+    if (cd_stable) stats.state = LOGGER_INIT;                 /* the pin says a card is in */
+#else
+    if (timebase_ms() - wait_start_ms >= SD_NO_CARD_RETRY_MS) stats.state = LOGGER_INIT;   /* look again */
+#endif
+    break;
+  case LOGGER_SHUTDOWN:
+    do_shutdown();
+    break;
   }
 }

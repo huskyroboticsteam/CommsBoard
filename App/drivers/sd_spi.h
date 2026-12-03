@@ -39,6 +39,7 @@ typedef struct {
 void SD_SetHooks(const SD_Hooks *hooks);
 
 SD_Result SD_Init(void);
+SD_Result SD_LastInitResult(void);    /* what the last SD_Init() returned (SD_NO_CARD = nothing answered) */
 SD_Result SD_ReadBlocks(uint8_t *buf, uint32_t sector, uint32_t count);
 SD_Result SD_WriteBlocks(const uint8_t *buf, uint32_t sector, uint32_t count);
 SD_Result SD_Sync(void);              /* wait until the card finished writing */

@@ -118,4 +118,31 @@ assert 0 < gap <= 2 * (4096 // 40), gap
 c1, c2 = frame_counters(p1), frame_counters(p2)
 assert c1 == sorted(c1) and c2 == sorted(c2) and c1[-1] < c2[0]
 assert c2[-1] == max(i for i in range(60000) if i % 9 >= 4), "the last record fed must be on the card"
-print(f"card files   ok  (6 parts; fault lost {gap} lines)")
+
+# Boot 5: no card at power-up, one put in later. Nothing was lost: the ring held it all.
+hdr, recs = part("B00005_01.jsonl")
+assert [r.get("ev") for r in recs[:2]] == ["start", "card_in"], recs[:2]
+assert frame_counters(recs) == [i for i in range(4000) if i % 9 >= 4]
+
+# Boot 6: card pulled half-way (no card-detect pin), put back. Part 2 says what happened,
+# and only what was staged in RAM when the write failed is missing.
+hdr1, p1 = part("B00006_01.jsonl")
+hdr2, p2 = part("B00006_02.jsonl")
+assert [r.get("ev") for r in p2[:3]] == ["recover", "card_out", "card_in"], p2[:3]
+assert p2[1]["t"] < p2[2]["t"], "card_out is stamped when it went, card_in when it came back"
+c1, c2 = frame_counters(p1), frame_counters(p2)
+assert c1 == sorted(c1) and c2 == sorted(c2) and c1[-1] < c2[0]
+assert c2[-1] == max(i for i in range(8000) if i % 9 >= 4)
+pull_gap = p2[0]["n"] - p1[-1]["n"] - 1
+assert 0 < pull_gap <= 2 * (4096 // 40), pull_gap
+
+# Boot 7: power fail half-way. Part 1 ends with the powerfail line, after every record
+# that fitted in the last buffer; part 2 starts with recover once power is back.
+hdr1, p1 = part("B00007_01.jsonl")
+hdr2, p2 = part("B00007_02.jsonl")
+assert p1[-1]["k"] == "sys" and p1[-1]["ev"] == "powerfail", p1[-1]
+assert p2[0]["k"] == "sys" and p2[0]["ev"] == "recover", p2[0]
+c1, c2 = frame_counters(p1), frame_counters(p2)
+assert c1 == sorted(c1) and c2 == sorted(c2) and c1[-1] < c2[0]
+assert c2[-1] == max(i for i in range(8000) if i % 9 >= 4)
+print(f"card files   ok  (11 parts; fault lost {gap} lines, card pull lost {pull_gap})")

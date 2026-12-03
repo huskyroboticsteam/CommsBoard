@@ -56,11 +56,24 @@
 #define SD_WRITE_TIMEOUT_MS       500
 #define SD_MAX_RECOVERIES         3         /* tries before FAULT */
 #define SD_FAULT_RETRY_MS         10000
-#define SD_INSERT_DEBOUNCE_MS     200
+#define SD_INSERT_DEBOUNCE_MS     200       /* card-detect pin must hold a new level this long */
+#define SD_NO_CARD_RETRY_MS       1000      /* no card-detect pin: how often to look for a card */
 
-/* ---- Power-fail (chapter 6) ---- */
-#define PF_TRIP_INPUT_MV          4500      /* input voltage that triggers shutdown */
-#define PF_DIVIDER_RATIO          0.5f      /* from the schematic */
+/* ---- Power-fail ---- */
+/* COMP1 compares PA1 (the input rail through a divider) against VREFINT (1.212 V typ).
+ * The trip point is fixed by the divider, so the schematic must use
+ * ratio = 1.212 V / PF_TRIP_INPUT_MV: about 0.269 for 4.5 V (e.g. 27k over 10k).
+ * On the Nucleo PA1 (A1) floats, so power-fail detection is off unless A1 is wired:
+ * jumper A1 to 3V3 and build with -DPF_ENABLED=1; pulling A1 to GND then acts as a power cut. */
+#ifndef PF_ENABLED
+#ifdef BOARD_NUCLEO
+#define PF_ENABLED                0
+#else
+#define PF_ENABLED                1
+#endif
+#endif
+#define PF_TRIP_INPUT_MV          4500      /* input voltage that triggers shutdown (set by the divider) */
+#define PF_RECOVER_MS             1000      /* power must be back this long before logging restarts */
 
 /* ---- Status, watchdog ---- */
 #define STATS_PRINT_MS            5000

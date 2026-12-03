@@ -14,6 +14,7 @@ void app_main(void)
   dbg_puts(board_reset_cause());
   dbg_puts(timebase_rtc_on_lse() ? "\r\nRTC clock: 32.768 kHz crystal"
                                  : "\r\nRTC clock: LSI (the 32.768 kHz crystal did not start; time drifts a few %)");
+  dbg_puts(timebase_rtc_is_valid() ? "\r\nRTC time: set" : "\r\nRTC time: not set (type: time YYYY-MM-DD HH:MM:SS)");
 #if CAN_LOOPBACK
   dbg_puts("\r\nCAN: internal loopback");
 #elif CAN_LISTEN_ONLY
@@ -21,7 +22,11 @@ void app_main(void)
 #else
   dbg_puts("\r\nCAN: normal mode");
 #endif
-  dbg_puts("\r\n");
+  dbg_puts(BOARD_HAS_CARD_DETECT ? "\r\nCard detect: pin" : "\r\nCard detect: none (a card that does not answer counts as no card)");
+  board_powerfail_init();
+  if (!PF_ENABLED) dbg_puts("\r\nPower-fail: off in this build (PF_ENABLED 0)");
+  else dbg_puts(board_power_good() ? "\r\nPower-fail: armed, power good" : "\r\nPower-fail: armed, power LOW: logging waits");
+  dbg_puts("\r\nType 'help' for commands.\r\n");
   can_task_init();
   logger_init();
 }

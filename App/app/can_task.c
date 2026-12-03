@@ -2,7 +2,8 @@
   * can_task.c - routes every CAN frame.
   *
   * The only code that touches the CAN transmit path, and the only writer into the log
-  * ring. Each call to can_task_poll(): moves records from the driver's RX ring into the
+  * ring (can_task_log() lets other main-loop code add a record through the same path).
+  * Each call to can_task_poll(): moves records from the driver's RX ring into the
   * log ring (received frames, frames of ours confirmed sent, error-state changes), hands
   * queued frames to the hardware, handles bus-off, and adds a "time" record once a
   * second. It never waits: if the log ring is full, the record is dropped and counted.
@@ -73,6 +74,14 @@ static void log_put(const log_rec_t *rec)
     pending_drop++;
     log_dropped++;
   }
+}
+
+int can_task_log(const log_rec_t *rec)
+{
+  uint32_t before = log_dropped;
+
+  log_put(rec);
+  return log_dropped == before;
 }
 
 #if TEST_GEN_FRAMES_PER_MS
