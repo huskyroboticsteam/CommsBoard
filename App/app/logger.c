@@ -390,7 +390,14 @@ static void do_shutdown(void)
     return;
   }
   if (now - pf_good_ms < PF_RECOVER_MS) return;
+  /* Clear first, then look again: a trip that lands between the check above and the
+   * clear would otherwise be forgotten while the rail is falling. */
   board_powerfail_clear();                  /* a new trip after this sends us back here */
+  if (!board_power_good()) {
+    board_powerfail_simulate();             /* still a trip: stay down */
+    pf_good_seen = 0;
+    return;
+  }
   init_tries = 0;
   stats.state = LOGGER_INIT;
 }

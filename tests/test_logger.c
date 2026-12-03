@@ -65,6 +65,7 @@ int board_card_present(void) { return pin_present; }
 int board_power_good(void) { return !power_low; }
 int board_powerfail_pending(void) { return pf_flag; }
 void board_powerfail_clear(void) { pf_flag = 0; }
+void board_powerfail_simulate(void) { pf_flag = 1; }
 
 static log_rec_t log_store[LOG_RING_RECORDS];
 ringbuf_t log_ring;
